@@ -33,8 +33,8 @@ jobs:
           set -o pipefail
           if ! gradle :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/test.log"; then
             # Compile errors and failed tests as one annotation (readable without the raw log)
-            fails=$(cat app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -oE '<testcase name="[^"]*"|<failure message="[^"]{0,300}' | grep -B1 '<failure' | head -40)
-            msg=$( { grep -E "^e: |error:|What went wrong" -A6 "$RUNNER_TEMP/test.log" | head -40; echo "$fails"; } | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')
+            fails=$(cat app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -oE '<testcase name="[^"]*"|<failure message="[^"]{0,300}' | grep -B1 '<failure' | head -40 || true)
+            msg=$( { grep -E "^e: |error:|What went wrong" -A6 "$RUNNER_TEMP/test.log" | head -40 || true; echo "$fails"; } | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')
             echo "::error::${msg:-Unit tests failed, no error lines matched}"
             exit 1
           fi
