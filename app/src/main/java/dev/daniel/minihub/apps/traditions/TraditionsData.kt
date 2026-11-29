@@ -254,7 +254,7 @@ class TraditionsRepo(private val store: JsonStore) {
         save()
     }
 
-    fun setFilter(f: ViewFilter) {
+    fun changeFilter(f: ViewFilter) {
         if (f == filter) return
         filter = f
         save()

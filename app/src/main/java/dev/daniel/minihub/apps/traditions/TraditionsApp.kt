@@ -175,7 +175,7 @@ private fun TraditionsScreen(repo: TraditionsRepo, onBack: () -> Unit) {
             ChoiceRow(listOf(0, 1, 2), tab, { listOf("Calendar", "Upcoming", "People")[it] }, { tab = it })
             if (tab != 2) {
                 Spacer(Modifier.height(6.dp))
-                ChoiceRow(ViewFilter.entries.toList(), repo.filter, { it.label }, { repo.setFilter(it) })
+                ChoiceRow(ViewFilter.entries.toList(), repo.filter, { it.label }, { repo.changeFilter(it) })
             }
             Spacer(Modifier.height(8.dp))
             when (tab) {
