@@ -79,6 +79,27 @@ enum class Kind(val label: String, val icon: String) {
     REGIONAL("Regional holiday", "📍"),
     BIRTHDAY("Birthday", "🎂"),
     ANNIVERSARY("Anniversary", "💍"),
+    /** User-added tradition: repeats every year like a built-in one. */
+    CUSTOM("Own tradition", "⭐"),
+    /** Something that happened once; shown on its anniversary each year. */
+    MEMORY("Memory", "📸"),
+}
+
+/** What the Calendar / Upcoming tabs show. Reminders always fire, whatever the filter. */
+enum class ViewFilter(val id: String, val label: String) {
+    ALL("all", "All"),
+    NO_MEMORIES("nomemories", "No memories"),
+    MEMORIES("memories", "📸 Memories");
+
+    fun accepts(o: Occurrence): Boolean = when (this) {
+        ALL -> true
+        NO_MEMORIES -> o.kind != Kind.MEMORY
+        MEMORIES -> o.kind == Kind.MEMORY
+    }
+
+    companion object {
+        fun byId(id: String?): ViewFilter = entries.firstOrNull { it.id == id } ?: ALL
+    }
 }
 
 /** A prep task; [daysBefore] is also when its reminder fires (0 = on the day). */
@@ -103,18 +124,40 @@ data class Present(val id: String, val text: String, val done: Boolean = false)
 /** A reminder on an entry; a blank [note] gets the standard "… in N days" text. */
 data class EntryReminder(val daysBefore: Int, val note: String = "")
 
-/** User-added entry (anniversaries; legacy birthdays are migrated to [Person]s). Extra JSON is kept for later fields. */
+/**
+ * User-added entry: anniversaries, own traditions and memories (legacy birthdays are migrated to
+ * [Person]s). Extra JSON is kept for later fields.
+ */
 data class UserEntry(
     val id: String,
     val category: Category,
     val name: String,
-    /** With an unknown year, [date] carries [NO_YEAR] and only month and day count. */
+    /**
+     * Anniversary / tradition: with an unknown year, [date] carries [NO_YEAR] and only month and day
+     * count; with a known year the entry shows up from that year on. Memory: the day it happened.
+     */
     val date: LocalDate,
     val yearKnown: Boolean = true,
     val presents: List<Present> = emptyList(),
     /** null = the category's default reminders; a list (possibly empty) once edited for this entry. */
     val reminders: List<EntryReminder>? = null,
+    /** Tradition: what is done; memory: notes. */
+    val description: String = "",
+    /** Memory only: last day of a multi-day memory (a vacation); null = a single day. */
+    val endDate: LocalDate? = null,
+    /** Memory only: ids of the [Person]s it was shared with. */
+    val people: List<String> = emptyList(),
     val extraJson: String = "{}",
+)
+
+/** What the entry form edits; the rest of a [UserEntry] (reminders, people…) is kept. */
+data class EntryInput(
+    val category: Category,
+    val name: String,
+    val date: LocalDate,
+    val yearKnown: Boolean = true,
+    val description: String = "",
+    val endDate: LocalDate? = null,
 )
 
 /** Placeholder year for entries without one; a leap year, so 29 Feb survives. */
@@ -125,7 +168,11 @@ val DEFAULT_REMINDER_DAYS = listOf(28, 14, 3, 0)
 enum class Category(val id: String, val label: String, val kind: Kind, val dateLabel: String, val reminderDays: List<Int>) {
     /** Only a form / import choice: a birthday is stored as a [Person] with a birth date. */
     BIRTHDAY("birthday", "Birthday", Kind.BIRTHDAY, "Date of birth", DEFAULT_REMINDER_DAYS),
-    ANNIVERSARY("anniversary", "Anniversary", Kind.ANNIVERSARY, "Date", DEFAULT_REMINDER_DAYS);
+    ANNIVERSARY("anniversary", "Anniversary", Kind.ANNIVERSARY, "Date", DEFAULT_REMINDER_DAYS),
+    /** Own yearly tradition (e.g. Wichteln with friends); works like a built-in one. */
+    TRADITION("tradition", "Tradition", Kind.CUSTOM, "Date", DEFAULT_REMINDER_DAYS),
+    /** One-time memory; no reminders until some are added (e.g. to plan it again). */
+    MEMORY("memory", "Memory", Kind.MEMORY, "Date", emptyList());
 
     /** Subject of a reminder sentence: "Anna's birthday", or the anniversary's own name. */
     fun subject(name: String) = if (this == BIRTHDAY) "$name's birthday" else name
@@ -247,6 +294,33 @@ fun Person.effectiveReminders(): List<EntryReminder> =
 
 fun UserEntry.reminderText(r: EntryReminder): String = reminderText(category.subject(name), r)
 
+/** Years between a memory and its anniversary in [year] (0 = the year it happened). */
+fun UserEntry.yearsAgo(year: Int): Int = year - date.year
+
+/** Reminder text for a memory's anniversary in [year]: "In 2 weeks: 1 year since Croatia". */
+fun UserEntry.memoryReminderText(r: EntryReminder, year: Int): String {
+    if (r.note.isNotBlank()) return r.note
+    val n = yearsAgo(year)
+    val since = when (n) {
+        0 -> name
+        1 -> "1 year since $name"
+        else -> "$n years since $name"
+    }
+    val d = r.daysBefore
+    return when {
+        d == 0 -> if (n == 0) "Today: $name" else "On this day: $since"
+        d >= 7 && d % 7 == 0 -> "In ${d / 7} weeks: $since"
+        else -> "In $d days: $since"
+    }
+}
+
+/** "3 years ago", "1 year ago", "this year" for a memory's anniversary in [year]. */
+fun UserEntry.yearsAgoLabel(year: Int): String = when (val n = yearsAgo(year)) {
+    0 -> "this year"
+    1 -> "1 year ago"
+    else -> "$n years ago"
+}
+
 fun Person.reminderText(r: EntryReminder): String = reminderText(birthdaySubject(), r)
 
 fun reminderText(subject: String, r: EntryReminder): String {
@@ -278,6 +352,12 @@ data class Occurrence(
     val overridden: Boolean = false,
 )
 
+/** List title; memories carry the year they happened: "Croatia (2024)". */
+fun Occurrence.title(): String {
+    val e = entry
+    return if (e != null && e.category == Category.MEMORY) "$name (${e.date.year})" else name
+}
+
 data class Reminder(val key: String, val occurrence: Occurrence, val daysBefore: Int, val text: String)
 
 class Planner(
@@ -294,8 +374,11 @@ class Planner(
     }
 
     private fun entryIn(e: UserEntry, year: Int): Occurrence? {
-        if (e.yearKnown && year < e.date.year) return null
-        return Occurrence("${e.id}@$year", anniversaryIn(e.date, year), e.name, e.category.kind, Tier.CORE, entry = e)
+        if ((e.yearKnown || e.category == Category.MEMORY) && year < e.date.year) return null
+        val key = "${e.id}@$year"
+        // Own traditions can be moved for one year, like built-in ones.
+        val o = if (e.category == Category.TRADITION) overrides[key] else null
+        return Occurrence(key, o ?: anniversaryIn(e.date, year), e.name, e.category.kind, Tier.CORE, entry = e, overridden = o != null)
     }
 
     private fun birthdayIn(p: Person, year: Int): Occurrence? {
@@ -336,7 +419,12 @@ class Planner(
         val list = e?.effectiveReminders() ?: p?.effectiveReminders() ?: return emptyList()
         return list.map { r ->
             val key = if (r.note.isBlank()) "${o.key}#${r.daysBefore}" else "${o.key}#${r.daysBefore}#${r.note.hashCode()}"
-            Reminder(key, o, r.daysBefore, e?.reminderText(r) ?: p!!.reminderText(r))
+            val text = when {
+                e != null && e.category == Category.MEMORY -> e.memoryReminderText(r, o.date.year)
+                e != null -> e.reminderText(r)
+                else -> p!!.reminderText(r)
+            }
+            Reminder(key, o, r.daysBefore, text)
         }
     }
 

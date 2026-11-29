@@ -162,13 +162,25 @@ private fun TraditionsScreen(repo: TraditionsRepo, onBack: () -> Unit) {
                 if (tab != 2) TextButton(onClick = { repo.toggleOptional() }) {
                     Text(if (repo.showOptional) "All" else "Main")
                 }
-                TextButton(onClick = { nav.push(if (tab == 2) "personForm/$NEW" else "entry/$NEW") }) { Text("+", fontSize = 24.sp) }
+                TextButton(onClick = {
+                    nav.push(
+                        when {
+                            tab == 2 -> "personForm/$NEW"
+                            repo.filter == ViewFilter.MEMORIES -> "entry/$NEW/${Category.MEMORY.id}"
+                            else -> "entry/$NEW"
+                        },
+                    )
+                }) { Text("+", fontSize = 24.sp) }
             }
             ChoiceRow(listOf(0, 1, 2), tab, { listOf("Calendar", "Upcoming", "People")[it] }, { tab = it })
+            if (tab != 2) {
+                Spacer(Modifier.height(6.dp))
+                ChoiceRow(ViewFilter.entries.toList(), repo.filter, { it.label }, { repo.setFilter(it) })
+            }
             Spacer(Modifier.height(8.dp))
             when (tab) {
-                0 -> CalendarList(planner, today, calendarState) { nav.push("occ/$it") }
-                1 -> UpcomingList(planner, today, upcomingState) { nav.push("occ/$it") }
+                0 -> CalendarList(planner, repo.filter, today, calendarState) { nav.push("occ/$it") }
+                1 -> UpcomingList(planner, repo.filter, today, upcomingState) { nav.push("occ/$it") }
                 else -> PeopleList(repo, today, peopleState) { nav.push("person/$it") }
             }
         }
@@ -183,11 +195,13 @@ private fun TraditionsScreen(repo: TraditionsRepo, onBack: () -> Unit) {
             if (occ == null) LaunchedEffect(route) { nav.pop() }
             else DetailScreen(occ, today, repo, nav)
         }
+        // entry/<entryId|new>/<category id for a new one>
         "entry" -> EntryForm(
-            existing = repo.entries.firstOrNull { it.id == arg },
+            existing = repo.entry(arg),
+            initialCategory = Category.byId(parts.getOrElse(2) { "" }) ?: Category.BIRTHDAY,
             importError = importError,
-            onSave = { cat, name, date, yearKnown ->
-                repo.upsertEntry(arg.takeIf { it != NEW }, cat, name, date, yearKnown)
+            onSave = { input ->
+                repo.upsertEntry(arg.takeIf { it != NEW }, input)
                 nav.pop()
             },
             onImport = {
@@ -220,6 +234,11 @@ private fun TraditionsScreen(repo: TraditionsRepo, onBack: () -> Unit) {
                 ItemForm(person, itemId, kind, event, repo, today, nav)
             }
         }
+        "memoryPeople" -> {
+            val entry = repo.entry(arg)
+            if (entry == null) LaunchedEffect(route) { nav.pop() }
+            else PickMemoryPeopleScreen(entry, repo, nav)
+        }
         "pickPerson" -> {
             val occ = remember(planner, arg) { planner.find(arg) }
             if (occ == null) LaunchedEffect(route) { nav.pop() }
@@ -249,11 +268,11 @@ private fun calendarStart(today: LocalDate): LocalDate = today.withDayOfMonth(1)
 private fun calendarMonthIndex(today: LocalDate): Int = 1 + calendarStart(today).lengthOfMonth()
 
 @Composable
-private fun CalendarList(planner: Planner, today: LocalDate, state: LazyListState, onOpen: (String) -> Unit) {
+private fun CalendarList(planner: Planner, filter: ViewFilter, today: LocalDate, state: LazyListState, onOpen: (String) -> Unit) {
     val start = remember(today) { calendarStart(today) }
     val end = remember(today) { today.plusMonths(13).withDayOfMonth(1).minusDays(1) }
-    val rows = remember(planner, start, end) {
-        val byDate = planner.occurrences(start, end).groupBy { it.date }
+    val rows = remember(planner, filter, start, end) {
+        val byDate = planner.occurrences(start, end).filter(filter::accepts).groupBy { it.date }
         val out = ArrayList<CalRow>()
         var d = start
         while (!d.isAfter(end)) {
@@ -309,7 +328,7 @@ private fun DayRow(date: LocalDate, items: List<Occurrence>, isToday: Boolean, o
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 for (o in items) {
                     Text(
-                        "${o.kind.icon} ${o.name}",
+                        "${o.kind.icon} ${o.title()}",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         fontSize = 15.sp,
@@ -327,8 +346,18 @@ private fun DayRow(date: LocalDate, items: List<Occurrence>, isToday: Boolean, o
 // ── Upcoming: only entries, from today ───────────────────────────────
 
 @Composable
-private fun UpcomingList(planner: Planner, today: LocalDate, state: LazyListState, onOpen: (String) -> Unit) {
-    val items = remember(planner, today) { planner.occurrences(today, today.plusDays(365)) }
+private fun UpcomingList(planner: Planner, filter: ViewFilter, today: LocalDate, state: LazyListState, onOpen: (String) -> Unit) {
+    val items = remember(planner, filter, today) { planner.occurrences(today, today.plusDays(365)).filter(filter::accepts) }
+    if (items.isEmpty()) {
+        Text(
+            if (filter == ViewFilter.MEMORIES) "No memories yet. Tap + to add one — it shows up on its day every year."
+            else "Nothing in the next 365 days.",
+            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 16.dp),
+        )
+        return
+    }
     LazyColumn(Modifier.fillMaxSize(), state = state, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         items(items, key = { it.key }) { o ->
             Row(
@@ -340,7 +369,7 @@ private fun UpcomingList(planner: Planner, today: LocalDate, state: LazyListStat
                     Text(relativeLabel(today, o.date), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(
-                    "${o.kind.icon} ${o.name}",
+                    "${o.kind.icon} ${o.title()}",
                     modifier = Modifier.weight(1f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -371,8 +400,10 @@ private fun DetailScreen(occ: Occurrence, today: LocalDate, repo: TraditionsRepo
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Column {
                 Text("${occ.date.format(LongDate)} · ${relativeLabel(today, occ.date)}", fontSize = 16.sp)
+                val memory = occ.entry?.takeIf { it.category == Category.MEMORY }
                 Text(
                     "${occ.kind.icon} ${occ.kind.label}" + (if (occ.tradition != null) " · ${occ.tier.label}" else "") +
+                        (memory?.let { " · ${it.yearsAgoLabel(occ.date.year)}" } ?: "") +
                         (if (occ.overridden) " · date changed" else ""),
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -407,13 +438,45 @@ private fun DetailScreen(occ: Occurrence, today: LocalDate, repo: TraditionsRepo
                 Section("Date of birth", personDate(p) + age)
                 ReminderEditor(p.id, p.reminders != null, p.effectiveReminders(), occ.date, today, repo) { p.reminderText(it) }
             }
-            if (e != null) {
-                Section("Name", e.name)
-                Section(e.category.dateLabel, entryDate(e))
-                ReminderEditor(e.id, e.reminders != null, e.effectiveReminders(), occ.date, today, repo) { e.reminderText(it) }
-                if (e.presents.isNotEmpty()) PresentList(e, repo)
+            if (e != null) when (e.category) {
+                Category.MEMORY -> {
+                    Section(if (e.endDate != null) "When" else "Date", memoryDate(e))
+                    if (e.description.isNotBlank()) Section("Notes", e.description)
+                    MemoryPeople(e, repo, nav)
+                    ReminderEditor(e.id, e.reminders != null, e.effectiveReminders(), occ.date, today, repo) { e.memoryReminderText(it, occ.date.year) }
+                    if (e.effectiveReminders().isEmpty()) {
+                        Text(
+                            "Add a reminder to plan it again — it fires every year, that many days before this day.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Category.TRADITION -> {
+                    Section("When", "Every year on " + e.date.format(DayMonth) + (if (e.yearKnown) " · since ${e.date.year}" else ""))
+                    if (e.description.isNotBlank()) Section("What is done", e.description)
+                    ReminderEditor(e.id, e.reminders != null, e.effectiveReminders(), occ.date, today, repo) { e.reminderText(it) }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Label("Date in ${occ.date.year}")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { picking = true }) { Text("Change date") }
+                            if (occ.overridden) {
+                                TextButton(onClick = { repo.setOverride(occ.key, null) }) {
+                                    Text("Reset to ${anniversaryIn(e.date, occ.date.year).format(ShortDate)}")
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    Section("Name", e.name)
+                    Section(e.category.dateLabel, entryDate(e))
+                    ReminderEditor(e.id, e.reminders != null, e.effectiveReminders(), occ.date, today, repo) { e.reminderText(it) }
+                }
             }
-            EventPeople(occ, repo, nav)
+            if (e != null && e.presents.isNotEmpty()) PresentList(e, repo)
+            // A memory happened once: no gifts or todos to plan, just who was there.
+            if (e?.category != Category.MEMORY) EventPeople(occ, repo, nav)
             if (p != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = { nav.push("person/${p.id}") }) { Text("Open ${p.name}") }
@@ -430,6 +493,30 @@ private fun DetailScreen(occ: Occurrence, today: LocalDate, repo: TraditionsRepo
             }
             Spacer(Modifier.height(16.dp))
         }
+    }
+}
+
+// ── Memory: who it was shared with ──────────────────────────────────
+
+@Composable
+private fun MemoryPeople(e: UserEntry, repo: TraditionsRepo, nav: Nav) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Label("With")
+        val people = e.people.mapNotNull { repo.person(it) }
+        if (people.isEmpty()) Text("Nobody added yet", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        for (p in people) key(p.id) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    p.name,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).clickable { nav.push("person/${p.id}") }.padding(vertical = 8.dp, horizontal = 4.dp),
+                )
+                ArmedButton("Remove", onConfirm = { repo.removeMemoryPerson(e.id, p.id) })
+            }
+        }
+        OutlinedButton(onClick = { nav.push("memoryPeople/${e.id}") }) { Text("+ Add person") }
     }
 }
 
@@ -563,60 +650,120 @@ internal fun Section(title: String, body: String) {
 @Composable
 private fun EntryForm(
     existing: UserEntry?,
+    initialCategory: Category,
     importError: String?,
-    onSave: (Category, String, LocalDate, Boolean) -> Unit,
+    onSave: (EntryInput) -> Unit,
     onImport: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    var category by rememberSaveable { mutableStateOf(existing?.category ?: Category.BIRTHDAY) }
+    var category by rememberSaveable { mutableStateOf(existing?.category ?: initialCategory) }
     var name by rememberSaveable { mutableStateOf(existing?.name ?: "") }
     var date by rememberSaveable { mutableStateOf(existing?.date?.toString()) }
+    var endDate by rememberSaveable { mutableStateOf(existing?.endDate?.toString()) }
     var yearKnown by rememberSaveable { mutableStateOf(existing?.yearKnown ?: true) }
-    var picking by remember { mutableStateOf(false) }
+    var description by rememberSaveable { mutableStateOf(existing?.description ?: "") }
+    // null = no picker, "start" / "end"
+    var picking by remember { mutableStateOf<String?>(null) }
+    val memory = category == Category.MEMORY
+    val start = date?.let(LocalDate::parse)
+    val end = endDate?.let(LocalDate::parse)
 
-    if (picking) {
-        BackHandler { picking = false }
-        DatePickScreen(category.dateLabel, date?.let(LocalDate::parse), onPick = {
-            date = it.toString()
-            picking = false
-        }, onCancel = { picking = false })
+    if (picking != null) {
+        val pickingEnd = picking == "end"
+        BackHandler { picking = null }
+        DatePickScreen(
+            if (pickingEnd) "Until" else category.dateLabel,
+            if (pickingEnd) end ?: start else start,
+            onPick = {
+                if (pickingEnd) endDate = it.toString()
+                else {
+                    date = it.toString()
+                    if (end != null && !end.isAfter(it)) endDate = null
+                }
+                picking = null
+            },
+            onCancel = { picking = null },
+        )
         return
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        MiniTopBar(if (existing == null) "New entry" else "Edit entry", onCancel)
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        MiniTopBar(if (existing == null) "New entry" else "Edit ${category.label.lowercase()}", onCancel)
         if (existing == null) {
             Label("Category")
-            ChoiceRow(Category.entries.toList(), category, { "${it.kind.icon} ${it.label}" }, { category = it })
-            if (category == Category.BIRTHDAY) {
-                Text("Saved as a person — add gift ideas and todos under People.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // Two rows: four labels don't fit in one.
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (row in Category.entries.chunked(2)) {
+                    ChoiceRow(row, category, { "${it.kind.icon} ${it.label}" }, { category = it })
+                }
             }
+            val hint = when (category) {
+                Category.BIRTHDAY -> "Saved as a person — add gift ideas and todos under People."
+                Category.TRADITION -> "Your own tradition, every year on this day. Move it for one year with \"Change date\"."
+                Category.MEMORY -> "Something you did once. It shows up on this day every year (filter 📸 Memories)."
+                Category.ANNIVERSARY -> null
+            }
+            if (hint != null) Text(hint, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         OutlinedTextField(
             value = name,
             onValueChange = { name = it },
-            label = { Text("Name") },
+            label = { Text(if (memory) "What" else "Name") },
+            placeholder = { if (memory) Text("Vacation in Croatia") else if (category == Category.TRADITION) Text("Wichteln") },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-            Text(date?.let { LocalDate.parse(it).format(if (yearKnown) LongDate else DayMonth) } ?: "Choose ${category.dateLabel.lowercase()}")
+        OutlinedButton(onClick = { picking = "start" }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Text(start?.format(if (yearKnown || memory) LongDate else DayMonth) ?: "Choose ${category.dateLabel.lowercase()}")
         }
-        Row(Modifier.fillMaxWidth().clickable { yearKnown = !yearKnown }, verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = !yearKnown, onCheckedChange = { yearKnown = !it })
-            Text("Year unknown", fontSize = 15.sp)
+        if (memory) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { picking = "end" }, enabled = start != null, modifier = Modifier.weight(1f).height(52.dp)) {
+                    Text(end?.let { "Until " + it.format(LongDate) } ?: "Until… (optional, several days)")
+                }
+                if (end != null) TextButton(onClick = { endDate = null }) { Text("✕") }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().clickable { yearKnown = !yearKnown }, verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = !yearKnown, onCheckedChange = { yearKnown = !it })
+                Text(if (category == Category.TRADITION) "Also show in earlier years" else "Year unknown", fontSize = 15.sp)
+            }
+        }
+        if (memory || category == Category.TRADITION) {
+            OutlinedTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = { Text(if (memory) "Notes (optional)" else "What is done (optional)") },
+                minLines = 2,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         Button(
-            onClick = { onSave(category, name, LocalDate.parse(date!!), yearKnown) },
-            enabled = name.isNotBlank() && date != null,
+            onClick = {
+                onSave(EntryInput(category, name, start!!, yearKnown, description, if (memory) end else null))
+            },
+            enabled = name.isNotBlank() && start != null,
             modifier = Modifier.fillMaxWidth().height(52.dp),
         ) { Text("Save") }
-        if (existing == null) {
+        if (existing == null && (category == Category.BIRTHDAY || category == Category.ANNIVERSARY)) {
             Spacer(Modifier.height(8.dp))
             OutlinedButton(onClick = onImport, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Import from Birthdays (CSV)") }
             if (importError != null) Text(importError, color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
         }
+        Spacer(Modifier.height(16.dp))
     }
+}
+
+/** "Saturday, 10 August 2024", or "10 Aug 2024 – 17 Aug 2024 · 8 days". */
+private fun memoryDate(e: UserEntry): String {
+    val end = e.endDate ?: return e.date.format(LongDate)
+    val days = java.time.temporal.ChronoUnit.DAYS.between(e.date, end) + 1
+    return "${e.date.format(RowDate)} – ${end.format(RowDate)} · $days days"
 }
 
 private fun entryDate(e: UserEntry): String =

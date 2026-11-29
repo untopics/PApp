@@ -16,7 +16,10 @@ import java.util.UUID
  * {
  *   "showOptional": true,
  *   "overrides": { "kg-nikolo@2026": "2026-12-07" },        // built-in id @ year -> date
- *   "entries": [ { "id": "...", "category": "anniversary", "name": "Wedding", "date": "2015-06-20", "yearKnown": true, ... } ],
+ *   "filter": "all" | "nomemories" | "memories",              // Calendar / Upcoming filter
+ *   "overrides": { ... }                                        // also own traditions: "<entry id>@2026"
+ *   "entries": [ { "id": "...", "category": "anniversary"|"tradition"|"memory", "name": "Wedding", "date": "2015-06-20",
+ *                  "yearKnown": true, "description": "…", "endDate": "2015-06-27" (memory), "people": ["<person id>"] (memory), ... } ],
  *   "persons": [ { "id": "...", "name": "Anna", "birthDate": "2020-05-04", "yearKnown": true, "reminders": [...],
  *                  "items": [ { "id", "kind": "gift"|"todo", "title", "description", "links": [..], "done",
  *                               "created", "eventKey", "eventName", "eventDate", "usedOn" } ] } ],
@@ -32,6 +35,7 @@ data class TraditionsSnapshot(
     val entries: List<UserEntry>,
     val persons: List<Person> = emptyList(),
     val plans: Map<String, EventPlan> = emptyMap(),
+    val filter: ViewFilter = ViewFilter.ALL,
     /** True when [TraditionsData.load] converted legacy birthday entries; the caller should save. */
     val migrated: Boolean = false,
 ) {
@@ -39,7 +43,7 @@ data class TraditionsSnapshot(
 }
 
 object TraditionsData {
-    private val KNOWN_ENTRY = setOf("id", "category", "name", "date", "yearKnown", "presents", "reminders")
+    private val KNOWN_ENTRY = setOf("id", "category", "name", "date", "yearKnown", "presents", "reminders", "description", "endDate", "people")
     private val KNOWN_PERSON = setOf("id", "name", "birthDate", "yearKnown", "reminders", "items")
 
     fun load(store: JsonStore, today: LocalDate = LocalDate.now()): TraditionsSnapshot = parse(store.read(), today)
@@ -67,9 +71,19 @@ object TraditionsData {
                         presents += Present(p.optString("id").ifBlank { UUID.randomUUID().toString() }, text, p.optBoolean("done"))
                     }
                 }
+                val people = o.optJSONArray("people")?.let { pa ->
+                    (0 until pa.length()).map { pa.optString(it) }.filter { it.isNotBlank() }.distinct()
+                }.orEmpty()
                 entries += UserEntry(
-                    o.optString("id"), cat, o.optString("name"), date, o.optBoolean("yearKnown", true),
-                    presents, parseReminders(o), extra.toString(),
+                    o.optString("id"), cat, o.optString("name"), date,
+                    // A memory always has its real year.
+                    yearKnown = cat == Category.MEMORY || o.optBoolean("yearKnown", true),
+                    presents = presents,
+                    reminders = parseReminders(o),
+                    description = o.optString("description"),
+                    endDate = if (cat == Category.MEMORY) parseDate(o.optString("endDate"))?.takeIf { it.isAfter(date) } else null,
+                    people = if (cat == Category.MEMORY) people else emptyList(),
+                    extraJson = extra.toString(),
                 )
             }
         }
@@ -118,7 +132,10 @@ object TraditionsData {
                 plans[k] = EventPlan((0 until ids.length()).map { ids.optString(it) }.filter { it.isNotBlank() }.distinct())
             }
         }
-        return TraditionsSnapshot(root.optBoolean("showOptional", true), overrides, entries, persons, plans, migrated = legacy.isNotEmpty())
+        return TraditionsSnapshot(
+            root.optBoolean("showOptional", true), overrides, entries, persons, plans,
+            filter = ViewFilter.byId(root.optString("filter")), migrated = legacy.isNotEmpty(),
+        )
     }
 
     private fun parseDate(s: String?): LocalDate? = s?.takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
@@ -154,6 +171,7 @@ object TraditionsData {
 
     fun serialize(root: JSONObject, s: TraditionsSnapshot): JSONObject {
         root.put("showOptional", s.showOptional)
+        root.put("filter", s.filter.id)
         root.put("overrides", JSONObject().apply { s.overrides.forEach { (k, v) -> put(k, v.toString()) } })
         root.put("entries", JSONArray().apply {
             for (e in s.entries) {
@@ -164,6 +182,9 @@ object TraditionsData {
                     for (p in e.presents) put(JSONObject().put("id", p.id).put("text", p.text).put("done", p.done))
                 })
                 putReminders(o, e.reminders)
+                if (e.description.isBlank()) o.remove("description") else o.put("description", e.description)
+                if (e.endDate == null) o.remove("endDate") else o.put("endDate", e.endDate.toString())
+                if (e.people.isEmpty()) o.remove("people") else o.put("people", JSONArray(e.people))
                 put(o)
             }
         })
@@ -210,6 +231,8 @@ class TraditionsRepo(private val store: JsonStore) {
     val entries = mutableStateListOf<UserEntry>()
     val persons = mutableStateListOf<Person>()
     val plans = mutableStateMapOf<String, EventPlan>()
+    var filter by mutableStateOf(ViewFilter.ALL)
+        private set
 
     init {
         val s = TraditionsData.load(store)
@@ -218,10 +241,11 @@ class TraditionsRepo(private val store: JsonStore) {
         entries.addAll(s.entries)
         persons.addAll(s.persons)
         plans.putAll(s.plans)
+        filter = s.filter
         if (s.migrated) save() // write the migrated file right away
     }
 
-    fun snapshot() = TraditionsSnapshot(showOptional, overrides.toMap(), entries.toList(), persons.toList(), plans.toMap())
+    fun snapshot() = TraditionsSnapshot(showOptional, overrides.toMap(), entries.toList(), persons.toList(), plans.toMap(), filter)
 
     fun person(id: String): Person? = persons.firstOrNull { it.id == id }
 
@@ -230,22 +254,53 @@ class TraditionsRepo(private val store: JsonStore) {
         save()
     }
 
+    fun setFilter(f: ViewFilter) {
+        if (f == filter) return
+        filter = f
+        save()
+    }
+
+    fun entry(id: String): UserEntry? = entries.firstOrNull { it.id == id }
+
     fun setOverride(key: String, date: LocalDate?) {
         if (date == null) overrides.remove(key) else overrides[key] = date
         save()
     }
 
-    // ── Entries (anniversaries) ──
+    // ── Entries (anniversaries, own traditions, memories) ──
 
-    fun upsertEntry(id: String?, category: Category, name: String, date: LocalDate, yearKnown: Boolean) {
-        if (category == Category.BIRTHDAY) {
-            upsertPerson(null, name, date, yearKnown)
-            return
-        }
-        val d = if (yearKnown) date else date.withYear(NO_YEAR)
+    /** Creates or updates an entry; returns its id (a birthday creates a person). */
+    fun upsertEntry(id: String?, input: EntryInput): String {
+        if (input.category == Category.BIRTHDAY) return upsertPerson(null, input.name, input.date, input.yearKnown)
+        val memory = input.category == Category.MEMORY
+        val yearKnown = memory || input.yearKnown
+        val d = if (yearKnown) input.date else input.date.withYear(NO_YEAR)
+        val end = if (memory) input.endDate?.takeIf { it.isAfter(d) } else null
         val i = entries.indexOfFirst { it.id == id }
-        if (i >= 0) entries[i] = entries[i].copy(category = category, name = name.trim(), date = d, yearKnown = yearKnown)
-        else entries += UserEntry(UUID.randomUUID().toString(), category, name.trim(), d, yearKnown)
+        val outId: String
+        if (i >= 0) {
+            entries[i] = entries[i].copy(
+                category = input.category, name = input.name.trim(), date = d, yearKnown = yearKnown,
+                description = input.description.trim(), endDate = end,
+            )
+            outId = entries[i].id
+        } else {
+            outId = UUID.randomUUID().toString()
+            entries += UserEntry(outId, input.category, input.name.trim(), d, yearKnown, description = input.description.trim(), endDate = end)
+        }
+        save()
+        return outId
+    }
+
+    /** Memories: who it was shared with. */
+    fun addMemoryPerson(entryId: String, personId: String) = updateEntry(entryId) { it.copy(people = (it.people + personId).distinct()) }
+
+    fun removeMemoryPerson(entryId: String, personId: String) = updateEntry(entryId) { it.copy(people = it.people - personId) }
+
+    private fun updateEntry(id: String, f: (UserEntry) -> UserEntry) {
+        val i = entries.indexOfFirst { it.id == id }
+        if (i < 0) return
+        entries[i] = f(entries[i])
         save()
     }
 
@@ -300,6 +355,7 @@ class TraditionsRepo(private val store: JsonStore) {
     fun deletePerson(id: String) {
         persons.removeAll { it.id == id }
         for ((k, v) in plans.toMap()) if (id in v.people) plans[k] = EventPlan(v.people - id)
+        for (i in entries.indices) if (id in entries[i].people) entries[i] = entries[i].copy(people = entries[i].people - id)
         dropSeries(id)
         save()
     }
@@ -307,6 +363,7 @@ class TraditionsRepo(private val store: JsonStore) {
     /** Drops plans of a deleted event series and moves its planned (not yet used) items back to the ideas. */
     private fun dropSeries(seriesId: String) {
         plans.keys.filter { splitKey(it)?.first == seriesId }.forEach { plans.remove(it) }
+        overrides.keys.filter { splitKey(it)?.first == seriesId }.forEach { overrides.remove(it) }
         for (i in persons.indices) {
             val p = persons[i]
             if (p.items.none { it.planned && it.eventKey?.let(::splitKey)?.first == seriesId }) continue

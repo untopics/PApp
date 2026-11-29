@@ -171,6 +171,22 @@ internal fun PersonScreen(person: Person, repo: TraditionsRepo, today: LocalDate
                 }
             }
 
+            val memories = repo.entries.filter { it.category == Category.MEMORY && person.id in it.people }.sortedByDescending { it.date }
+            if (memories.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Label("Memories")
+                    for (m in memories) key(m.id) {
+                        Text(
+                            "${Kind.MEMORY.icon} ${m.name} · ${m.date.format(RowDate)}",
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().clickable { nav.push("occ/${m.id}@${m.date.year}") }.padding(vertical = 8.dp, horizontal = 4.dp),
+                        )
+                    }
+                }
+            }
+
             ArmedButton("Delete person", onConfirm = {
                 repo.deletePerson(person.id)
                 nav.pop()
@@ -487,19 +503,26 @@ private fun EventPersonBlock(occ: Occurrence, p: Person, repo: TraditionsRepo, n
 
 /** Tap a person to attach them (the screen stays open for more); or create a new one by name. */
 @Composable
-internal fun PickPersonScreen(occ: Occurrence, repo: TraditionsRepo, nav: Nav) {
+internal fun PickPersonScreen(occ: Occurrence, repo: TraditionsRepo, nav: Nav) =
+    PersonPicker("Add to ${occ.name}", repo.resolvedPlan(occ).people.toSet(), repo, nav) { repo.addPersonToEvent(occ, it) }
+
+/** Who a memory was shared with. */
+@Composable
+internal fun PickMemoryPeopleScreen(entry: UserEntry, repo: TraditionsRepo, nav: Nav) =
+    PersonPicker("With…", entry.people.toSet(), repo, nav) { repo.addMemoryPerson(entry.id, it) }
+
+@Composable
+private fun PersonPicker(title: String, attached: Set<String>, repo: TraditionsRepo, nav: Nav, onAttach: (String) -> Unit) {
     var name by rememberSaveable { mutableStateOf("") }
-    val attached = repo.resolvedPlan(occ).people.toSet()
     val others = repo.persons.filter { it.id !in attached }.sortedBy { it.name.lowercase() }
     val create = {
         if (name.isNotBlank()) {
-            val id = repo.upsertPerson(null, name, null, true)
-            repo.addPersonToEvent(occ, id)
+            onAttach(repo.upsertPerson(null, name, null, true))
             name = ""
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        MiniTopBar("Add to ${occ.name}", nav.pop) {
+        MiniTopBar(title, nav.pop) {
             TextButton(onClick = nav.pop) { Text("Done") }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -521,7 +544,7 @@ internal fun PickPersonScreen(occ: Occurrence, repo: TraditionsRepo, nav: Nav) {
         LazyColumn(Modifier.weight(1f)) {
             items(others, key = { it.id }) { p ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { repo.addPersonToEvent(occ, p.id) }.padding(vertical = 12.dp),
+                    Modifier.fillMaxWidth().clickable { onAttach(p.id) }.padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(p.name, fontSize = 16.sp, modifier = Modifier.weight(1f))

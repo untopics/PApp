@@ -56,6 +56,12 @@ Apps can also hook `onHubStart(context)` (called once when the hub activity star
 - **History:** once an event's day is past, its items are flagged used and move to the person's *History* (with event and date). Items can also be marked used by hand, or sent back to the ideas.
 - **Migration:** on the first start, every v1 birthday entry becomes a person with the same id (so calendar keys, date overrides and notifications stay the same); its present ideas become gift ideas, struck-through ones go to the history. Anniversaries stay entries.
 
+### Traditions · Own traditions & memories
+- **"+" → Tradition:** your own yearly tradition (e.g. Wichteln with friends): name, date, optional "What is done". It works like a built-in one: shows every year (from the chosen year on, or "Also show in earlier years"), default reminders 4 weeks / 2 weeks / 3 days / on the day (editable), *People · gifts & todos*, and "Change date" moves it for one year only. Calendar icon ⭐.
+- **"+" → Memory:** something that happened once (a vacation, a family dinner): what, date, optional "Until" for several days, notes. It shows on its day every year from the year it happened, as "Croatia (2024)", with "2 years ago" in the details. *With* links it to people (their page lists their memories). No reminders by default; add one to plan it again — it fires every year that many days before the day ("In 8 weeks: 2 years since Croatia"). Calendar icon 📸.
+- **Filter** (below the tabs on Calendar / Upcoming, remembered): All · No memories · 📸 Memories. Upcoming + Memories = what you did around this time in earlier years, for the next 365 days. With the Memories filter on, "+" opens the form on Memory. Reminders fire whatever the filter.
+- Stored as entries with `category` `tradition` / `memory`; new fields `description`, `endDate`, `people`, top-level `filter`. Overrides of own traditions use the same `<id>@<year>` keys.
+
 ### Todo
 - Lists with text entries. Switch lists with the **dial at the bottom** (half circle; the hub's ring sits mid-screen): hold and slide, or tap then tap a list. The ringed item is the current list; "+" on the dial adds a list. The dial shows each list's first character (emoji work). ✎ renames / deletes the current list (tap twice; the last list can't be deleted).
 - **+** (bottom right) opens the add form with the title focused and the keyboard up. Keyboard ✓ or Save saves; "Save + next" keeps the form open for the next entry.
