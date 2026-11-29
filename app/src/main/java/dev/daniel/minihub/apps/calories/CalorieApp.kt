@@ -1,5 +1,6 @@
 package dev.daniel.minihub.apps.calories
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -63,7 +64,13 @@ object CalorieApp : MiniApp {
     @Composable
     override fun Content(ctx: AppContext) {
         val repo = remember { CalorieRepo(ctx.store) }
-        CalorieScreen(repo, ctx.onBack)
+        var analysis by remember { mutableStateOf(false) }
+        if (analysis) {
+            BackHandler { analysis = false }
+            CalorieAnalysisScreen(repo, onBack = { analysis = false })
+        } else {
+            CalorieScreen(repo, ctx.onBack, onAnalysis = { analysis = true })
+        }
     }
 }
 
@@ -90,6 +97,10 @@ class CalorieRepo(private val store: JsonStore) {
     }
 
     fun weight(date: LocalDate): Float? = weights[date]
+
+    /** Copies of all logged data (for analysis / export). */
+    fun allKcal(): Map<LocalDate, Int> = days.toMap()
+    fun allWeights(): Map<LocalDate, Float> = weights.toMap()
 
     /** Mean of the weights logged in the 7 days ending on [date]; null if none. */
     fun weightAvg7(date: LocalDate): Float? {
@@ -181,7 +192,7 @@ private val WeightScale = ValueScale.linear(0f, 1f)
 private val WeightColor = Color(0xFF7E57C2)
 
 @Composable
-private fun CalorieScreen(repo: CalorieRepo, onBack: () -> Unit) {
+private fun CalorieScreen(repo: CalorieRepo, onBack: () -> Unit, onAnalysis: () -> Unit) {
     val today = rememberToday()
     var range by remember { mutableStateOf(Range.WEEK) }
     var offset by remember { mutableIntStateOf(0) } // 0 = current week/month
@@ -192,7 +203,9 @@ private fun CalorieScreen(repo: CalorieRepo, onBack: () -> Unit) {
     val fmt = remember { DateTimeFormatter.ofPattern("EEE d MMM", Locale.getDefault()) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        MiniTopBar("Calories", onBack)
+        MiniTopBar("Calories", onBack) {
+            TextButton(onClick = onAnalysis) { Text("📊 Analysis") }
+        }
 
         // --- Chart (top) ---
         Row(verticalAlignment = Alignment.CenterVertically) {
