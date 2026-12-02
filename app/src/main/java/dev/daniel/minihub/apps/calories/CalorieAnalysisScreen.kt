@@ -56,7 +56,8 @@ fun CalorieAnalysisScreen(repo: CalorieRepo, onBack: () -> Unit) {
         null -> firstDay ?: today
         else -> today.minusDays(d - 1)
     }
-    val r = CalorieAnalysis.analyze(kcal, weights, from, today, repo.limit, repo.weightGoal)
+    // Today's kcal are still being logged → kcal stats run through yesterday; weight includes today.
+    val r = CalorieAnalysis.analyze(kcal, weights, from, today, repo.limit, repo.weightGoal, kcalThrough = today.minusDays(1))
 
     fun share() {
         val text = CalorieAnalysis.exportText(kcal, weights, repo.limit, repo.weightGoal, r)
@@ -129,7 +130,7 @@ fun CalorieAnalysisScreen(repo: CalorieRepo, onBack: () -> Unit) {
             }
 
             Section("Intake")
-            Stat("Logged days", "${r.kcalDays} / ${r.days}", "${(r.coverage * 100).roundToInt()} % coverage")
+            Stat("Logged days", "${r.kcalDays} / ${r.kcalWindowDays}", "${(r.coverage * 100).roundToInt()} % coverage · today not counted")
             Stat("Ø per logged day", r.kcalAvg?.let { "$it kcal" } ?: "–", r.kcalMedian?.let { "median $it" })
             if (r.kcalMin != null) Stat("Range", "${r.kcalMin} – ${r.kcalMax} kcal", null)
             r.overLimitDays?.let { Stat("Over limit", "$it days", "limit ${repo.limit}") }
@@ -139,7 +140,7 @@ fun CalorieAnalysisScreen(repo: CalorieRepo, onBack: () -> Unit) {
 
             Spacer(Modifier.height(16.dp))
             Text(
-                "Estimates assume unlogged days look like logged ones. Water and glycogen make " +
+                "Today's kcal are left out of the stats until the day is over. Estimates assume unlogged days look like logged ones. Water and glycogen make " +
                     "short windows noisy – 30 days or more give steadier numbers. " +
                     "Share ↗ exports all data as CSV text (e.g. to paste into a chat).",
                 style = MaterialTheme.typography.bodySmall,

@@ -11,6 +11,8 @@ import kotlin.math.roundToInt
  *
  * Conventions:
  * - A day without a kcal entry is "not logged", never 0 kcal (the repo drops 0 values).
+ * - kcal stats stop at [analyze]'s `kcalThrough` (the screen passes yesterday): today is still
+ *   being logged, so its partial total would pull the averages down and count as a gap.
  * - Weight trend = least-squares line through the weigh-ins in the window (kg/day → kg/week).
  * - Maintenance estimate = mean logged intake − trend × [KCAL_PER_KG] per day. It assumes the
  *   unlogged days look like the logged ones, so it's only shown with enough coverage.
@@ -23,7 +25,8 @@ object CalorieAnalysis {
     const val TREND_MIN_WEIGHINS = 3
     const val TREND_MIN_SPAN_DAYS = 7
     const val TDEE_MIN_WEIGHINS = 6
-    const val TDEE_MIN_SPAN_DAYS = 14
+    /** First to last weigh-in; must stay below the shortest window (14 d → max span 13). */
+    const val TDEE_MIN_SPAN_DAYS = 10
     const val TDEE_MIN_COVERAGE = 0.7f
 
     data class Trend(
@@ -37,6 +40,8 @@ object CalorieAnalysis {
         val from: LocalDate,
         val to: LocalDate,
         val days: Int,
+        /** Days counted for kcal (the window minus an unfinished today). */
+        val kcalWindowDays: Int,
         val kcalDays: Int,
         val kcalAvg: Int?,
         val kcalMedian: Int?,
@@ -59,7 +64,7 @@ object CalorieAnalysis {
         /** Goal already reached by the trend line at [to]. */
         val goalReached: Boolean,
     ) {
-        val coverage: Float get() = if (days == 0) 0f else kcalDays.toFloat() / days
+        val coverage: Float get() = if (kcalWindowDays == 0) 0f else kcalDays.toFloat() / kcalWindowDays
     }
 
     fun analyze(
@@ -69,11 +74,14 @@ object CalorieAnalysis {
         to: LocalDate,
         limit: Int? = null,
         goal: Float? = null,
+        kcalThrough: LocalDate = to,
     ): Result {
         val days = (ChronoUnit.DAYS.between(from, to) + 1).toInt().coerceAtLeast(0)
+        val kcalEnd = if (kcalThrough.isAfter(to)) to else kcalThrough
+        val kcalWindowDays = (ChronoUnit.DAYS.between(from, kcalEnd) + 1).toInt().coerceAtLeast(0)
         fun inRange(d: LocalDate) = !d.isBefore(from) && !d.isAfter(to)
 
-        val k = kcal.filter { inRange(it.key) && it.value > 0 }
+        val k = kcal.filter { inRange(it.key) && !it.key.isAfter(kcalEnd) && it.value > 0 }
         val vals = k.values.sorted()
         val avg = if (vals.isEmpty()) null else (vals.sum().toFloat() / vals.size).roundToInt()
         val median = when {
@@ -96,7 +104,7 @@ object CalorieAnalysis {
             Trend(slope * 7f, intercept, intercept + slope * (days - 1))
         } else null
 
-        val coverage = if (days == 0) 0f else k.size.toFloat() / days
+        val coverage = if (kcalWindowDays == 0) 0f else k.size.toFloat() / kcalWindowDays
         val missing = when {
             avg == null -> "no kcal logged"
             w.size < TDEE_MIN_WEIGHINS || span < TDEE_MIN_SPAN_DAYS ->
@@ -123,7 +131,7 @@ object CalorieAnalysis {
         }
 
         return Result(
-            from = from, to = to, days = days,
+            from = from, to = to, days = days, kcalWindowDays = kcalWindowDays,
             kcalDays = k.size, kcalAvg = avg, kcalMedian = median,
             kcalMin = vals.firstOrNull(), kcalMax = vals.lastOrNull(),
             overLimitDays = limit?.let { l -> vals.count { it > l } },
@@ -167,7 +175,8 @@ object CalorieAnalysis {
         goal?.let { appendLine("# Weight goal: ${fmt1(it)} kg") }
         summary?.let { r ->
             appendLine("# Summary ${r.from} – ${r.to} (${r.days} days):")
-            appendLine("#   kcal logged on ${r.kcalDays} days, Ø ${r.kcalAvg ?: "–"}, median ${r.kcalMedian ?: "–"}")
+            if (r.kcalWindowDays < r.days) appendLine("#   kcal stats exclude today (${r.to}, still being logged)")
+            appendLine("#   kcal logged on ${r.kcalDays} of ${r.kcalWindowDays} days, Ø ${r.kcalAvg ?: "–"}, median ${r.kcalMedian ?: "–"}")
             appendLine("#   weigh-ins ${r.weighIns}" + (r.trend?.let { ", trend ${signed(it.kgPerWeek)} kg/week" } ?: ""))
             r.maintenance?.let { appendLine("#   estimated maintenance ≈ $it kcal/day") }
         }

@@ -98,4 +98,26 @@ class CalorieAnalysisTest {
             csv,
         )
     }
+
+    @Test
+    fun fourteenDayWindowCanEstimateMaintenance() {
+        // Regression: the span rule (≥ 14 days between weigh-ins) was unreachable in a 14-day window.
+        val f = to.minusDays(13)
+        val k = (0L until 14L).associate { f.plusDays(it) to 2200 }
+        val w = (0L until 14L step 2).associate { f.plusDays(it) to 82f } + (to to 82f)
+        val r = CalorieAnalysis.analyze(k, w, f, to)
+        assertEquals(2200, r.maintenance)
+    }
+
+    @Test
+    fun todayIsLeftOutOfKcalStats() {
+        val f = to.minusDays(13)
+        val k = (0L until 13L).associate { f.plusDays(it) to 2000 } + (to to 300) // today: breakfast only
+        val r = CalorieAnalysis.analyze(k, weights, f, to, kcalThrough = to.minusDays(1))
+        assertEquals(14, r.days)
+        assertEquals(13, r.kcalWindowDays)
+        assertEquals(13, r.kcalDays)
+        assertEquals(1f, r.coverage, 0.001f)
+        assertEquals(2000, r.kcalAvg)
+    }
 }
