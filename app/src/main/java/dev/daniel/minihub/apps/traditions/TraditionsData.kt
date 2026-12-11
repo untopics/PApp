@@ -343,7 +343,7 @@ class TraditionsRepo(private val store: JsonStore) {
         save()
     }
 
-    fun setDefaultGroup(id: String) {
+    fun makeDefaultGroup(id: String) {
         if (group(id) == null || id == defaultGroup) return
         defaultGroup = id
         hiddenGroups = hiddenGroups - id

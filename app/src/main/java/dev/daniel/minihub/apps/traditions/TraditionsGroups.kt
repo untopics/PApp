@@ -206,7 +206,7 @@ internal fun GroupsScreen(repo: TraditionsRepo, nav: Nav) {
                             )
                         }
                         if (!isDefault) {
-                            TextButton(onClick = { repo.setDefaultGroup(g.id) }) { Text("Make default") }
+                            TextButton(onClick = { repo.makeDefaultGroup(g.id) }) { Text("Make default") }
                             ArmedButton("Delete", onConfirm = { repo.deleteGroup(g.id) })
                         }
                     }
