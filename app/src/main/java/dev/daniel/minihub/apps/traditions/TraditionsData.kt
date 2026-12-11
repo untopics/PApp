@@ -23,8 +23,13 @@ import java.util.UUID
  *   "persons": [ { "id": "...", "name": "Anna", "birthDate": "2020-05-04", "yearKnown": true, "reminders": [...],
  *                  "items": [ { "id", "kind": "gift"|"todo", "title", "description", "links": [..], "done",
  *                               "created", "eventKey", "eventName", "eventDate", "usedOn" } ] } ],
- *   "plans": { "christmas@2026": { "people": ["<person id>", ...] } }
+ *   "plans": { "christmas@2026": { "people": ["<person id>", ...] } },
+ *   "memoryGroups": [ { "id": "default", "name": "General" }, ... ],  // every memory has "group": "<id>"
+ *   "defaultMemoryGroup": "default",                            // its memories are always shown
+ *   "hiddenMemoryGroups": ["<group id>", ...]                   // filter: groups not shown ([] = all)
  * }
+ * Groups (v3): a file without "memoryGroups" gets one group "General" (id "default") as the default,
+ * and every memory without a valid "group" lands in the default group.
  * Migration: "birthday" entries (v1) become persons with the same id, so occurrence keys
  * ("<id>@<year>") and reminder notifications stay the same; their present ideas become gift items
  * (struck-through ones go to the history). Unknown keys on entries and persons are kept.
@@ -36,14 +41,18 @@ data class TraditionsSnapshot(
     val persons: List<Person> = emptyList(),
     val plans: Map<String, EventPlan> = emptyMap(),
     val filter: ViewFilter = ViewFilter.ALL,
-    /** True when [TraditionsData.load] converted legacy birthday entries; the caller should save. */
+    val groups: List<MemoryGroup> = listOf(MemoryGroup(FIRST_GROUP_ID, FIRST_GROUP_NAME)),
+    val defaultGroup: String = FIRST_GROUP_ID,
+    /** Groups the lists don't show (never contains [defaultGroup]); empty = all. */
+    val hiddenGroups: Set<String> = emptySet(),
+    /** True when [TraditionsData.load] migrated the file (birthday entries, groups); the caller should save. */
     val migrated: Boolean = false,
 ) {
     fun planner() = Planner(CATALOG, entries, persons, overrides, showOptional)
 }
 
 object TraditionsData {
-    private val KNOWN_ENTRY = setOf("id", "category", "name", "date", "yearKnown", "presents", "reminders", "description", "endDate", "people")
+    private val KNOWN_ENTRY = setOf("id", "category", "name", "date", "yearKnown", "presents", "reminders", "description", "endDate", "people", "group")
     private val KNOWN_PERSON = setOf("id", "name", "birthDate", "yearKnown", "reminders", "items")
 
     fun load(store: JsonStore, today: LocalDate = LocalDate.now()): TraditionsSnapshot = parse(store.read(), today)
@@ -54,6 +63,20 @@ object TraditionsData {
         root.optJSONObject("overrides")?.let { o ->
             o.keys().forEach { k -> runCatching { overrides[k] = LocalDate.parse(o.getString(k)) } }
         }
+        val groups = ArrayList<MemoryGroup>()
+        root.optJSONArray("memoryGroups")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                val name = o.optString("name").trim()
+                if (id.isBlank() || name.isBlank() || groups.any { it.id == id }) continue
+                groups += MemoryGroup(id, name)
+            }
+        }
+        if (groups.isEmpty()) groups += MemoryGroup(FIRST_GROUP_ID, FIRST_GROUP_NAME)
+        val groupIds = groups.map { it.id }.toHashSet()
+        val defaultGroup = root.optString("defaultMemoryGroup").takeIf { it in groupIds } ?: groups.first().id
+
         val entries = ArrayList<UserEntry>()
         root.optJSONArray("entries")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -83,6 +106,8 @@ object TraditionsData {
                     description = o.optString("description"),
                     endDate = if (cat == Category.MEMORY) parseDate(o.optString("endDate"))?.takeIf { it.isAfter(date) } else null,
                     people = if (cat == Category.MEMORY) people else emptyList(),
+                    // Memories from before groups (or of a deleted group) go to the default group.
+                    group = if (cat == Category.MEMORY) o.optString("group").takeIf { it in groupIds } ?: defaultGroup else "",
                     extraJson = extra.toString(),
                 )
             }
@@ -134,7 +159,12 @@ object TraditionsData {
         }
         return TraditionsSnapshot(
             root.optBoolean("showOptional", true), overrides, entries, persons, plans,
-            filter = ViewFilter.byId(root.optString("filter")), migrated = legacy.isNotEmpty(),
+            filter = ViewFilter.byId(root.optString("filter")),
+            groups = groups, defaultGroup = defaultGroup,
+            hiddenGroups = root.optJSONArray("hiddenMemoryGroups")?.let { a ->
+                (0 until a.length()).map { a.optString(it) }.filter { it in groupIds && it != defaultGroup }.toSet()
+            }.orEmpty(),
+            migrated = legacy.isNotEmpty() || !root.has("memoryGroups"),
         )
     }
 
@@ -185,6 +215,7 @@ object TraditionsData {
                 if (e.description.isBlank()) o.remove("description") else o.put("description", e.description)
                 if (e.endDate == null) o.remove("endDate") else o.put("endDate", e.endDate.toString())
                 if (e.people.isEmpty()) o.remove("people") else o.put("people", JSONArray(e.people))
+                if (e.group.isEmpty()) o.remove("group") else o.put("group", e.group)
                 put(o)
             }
         })
@@ -212,6 +243,11 @@ object TraditionsData {
         root.put("plans", JSONObject().apply {
             s.plans.forEach { (k, v) -> put(k, JSONObject().put("people", JSONArray(v.people))) }
         })
+        root.put("memoryGroups", JSONArray().apply {
+            for (g in s.groups) put(JSONObject().put("id", g.id).put("name", g.name))
+        })
+        root.put("defaultMemoryGroup", s.defaultGroup)
+        root.put("hiddenMemoryGroups", JSONArray(s.hiddenGroups.toList()))
         return root
     }
 
@@ -233,6 +269,11 @@ class TraditionsRepo(private val store: JsonStore) {
     val plans = mutableStateMapOf<String, EventPlan>()
     var filter by mutableStateOf(ViewFilter.ALL)
         private set
+    val groups = mutableStateListOf<MemoryGroup>()
+    var defaultGroup by mutableStateOf(FIRST_GROUP_ID)
+        private set
+    var hiddenGroups by mutableStateOf(emptySet<String>())
+        private set
 
     init {
         val s = TraditionsData.load(store)
@@ -242,10 +283,18 @@ class TraditionsRepo(private val store: JsonStore) {
         persons.addAll(s.persons)
         plans.putAll(s.plans)
         filter = s.filter
+        groups.addAll(s.groups)
+        defaultGroup = s.defaultGroup
+        hiddenGroups = s.hiddenGroups
         if (s.migrated) save() // write the migrated file right away
     }
 
-    fun snapshot() = TraditionsSnapshot(showOptional, overrides.toMap(), entries.toList(), persons.toList(), plans.toMap(), filter)
+    fun snapshot() = TraditionsSnapshot(
+        showOptional, overrides.toMap(), entries.toList(), persons.toList(), plans.toMap(), filter,
+        groups.toList(), defaultGroup, hiddenGroups,
+    )
+
+    fun view() = MemoryView(filter, GroupFilter(hiddenGroups, defaultGroup))
 
     fun person(id: String): Person? = persons.firstOrNull { it.id == id }
 
@@ -262,6 +311,60 @@ class TraditionsRepo(private val store: JsonStore) {
 
     fun entry(id: String): UserEntry? = entries.firstOrNull { it.id == id }
 
+    // ── Memory groups ──
+
+    fun group(id: String): MemoryGroup? = groups.firstOrNull { it.id == id }
+
+    /** Default group first, then the others in creation order. */
+    fun sortedGroups(): List<MemoryGroup> = groups.sortedBy { if (it.id == defaultGroup) 0 else 1 }
+
+    /** Groups the lists should show; the rest is hidden ([defaultGroup] always shows). */
+    fun showOnlyGroups(visible: Set<String>) {
+        val next = groups.map { it.id }.filter { it != defaultGroup && it !in visible }.toSet()
+        if (next == hiddenGroups) return
+        hiddenGroups = next
+        save()
+    }
+
+    /** Creates a group (or returns the existing one with that name); returns its id. */
+    fun addGroup(name: String): String {
+        val n = name.trim()
+        groups.firstOrNull { it.name.equals(n, ignoreCase = true) }?.let { return it.id }
+        val id = UUID.randomUUID().toString()
+        groups += MemoryGroup(id, n) // new groups start visible
+        save()
+        return id
+    }
+
+    fun renameGroup(id: String, name: String) {
+        val i = groups.indexOfFirst { it.id == id }
+        if (i < 0 || name.isBlank()) return
+        groups[i] = groups[i].copy(name = name.trim())
+        save()
+    }
+
+    fun setDefaultGroup(id: String) {
+        if (group(id) == null || id == defaultGroup) return
+        defaultGroup = id
+        hiddenGroups = hiddenGroups - id
+        save()
+    }
+
+    /** Deletes a group; its memories move to the default group. The default group can't be deleted. */
+    fun deleteGroup(id: String) {
+        if (id == defaultGroup || groups.none { it.id == id }) return
+        groups.removeAll { it.id == id }
+        for (i in entries.indices) if (entries[i].group == id) entries[i] = entries[i].copy(group = defaultGroup)
+        hiddenGroups = hiddenGroups - id
+        save()
+    }
+
+    /** Group a new memory gets from the Memories filter: the only visible non-default group, else the default. */
+    fun groupForNewMemory(): String =
+        groups.map { it.id }.filter { it != defaultGroup && it !in hiddenGroups }.singleOrNull()?.takeIf { hiddenGroups.isNotEmpty() } ?: defaultGroup
+
+    fun memoryCount(groupId: String): Int = entries.count { it.category == Category.MEMORY && it.group == groupId }
+
     fun setOverride(key: String, date: LocalDate?) {
         if (date == null) overrides.remove(key) else overrides[key] = date
         save()
@@ -276,17 +379,18 @@ class TraditionsRepo(private val store: JsonStore) {
         val yearKnown = memory || input.yearKnown
         val d = if (yearKnown) input.date else input.date.withYear(NO_YEAR)
         val end = if (memory) input.endDate?.takeIf { it.isAfter(d) } else null
+        val group = if (memory) input.group.takeIf { g -> groups.any { it.id == g } } ?: defaultGroup else ""
         val i = entries.indexOfFirst { it.id == id }
         val outId: String
         if (i >= 0) {
             entries[i] = entries[i].copy(
                 category = input.category, name = input.name.trim(), date = d, yearKnown = yearKnown,
-                description = input.description.trim(), endDate = end,
+                description = input.description.trim(), endDate = end, group = group,
             )
             outId = entries[i].id
         } else {
             outId = UUID.randomUUID().toString()
-            entries += UserEntry(outId, input.category, input.name.trim(), d, yearKnown, description = input.description.trim(), endDate = end)
+            entries += UserEntry(outId, input.category, input.name.trim(), d, yearKnown, description = input.description.trim(), endDate = end, group = group)
         }
         save()
         return outId

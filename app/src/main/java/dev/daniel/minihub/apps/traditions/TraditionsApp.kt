@@ -146,6 +146,7 @@ private fun TraditionsScreen(repo: TraditionsRepo, onBack: () -> Unit) {
     LaunchedEffect(today, planner) { repo.settle(today) }
 
     val route = stack.lastOrNull()
+    var groupDialog by rememberSaveable { mutableStateOf(false) }
     val result = importResult
     if (result != null) {
         BackHandler { importResult = null }
@@ -166,7 +167,8 @@ private fun TraditionsScreen(repo: TraditionsRepo, onBack: () -> Unit) {
                     nav.push(
                         when {
                             tab == 2 -> "personForm/$NEW"
-                            repo.filter == ViewFilter.MEMORIES -> "entry/$NEW/${Category.MEMORY.id}"
+                            // Exactly one group besides the default shown → the new memory goes there.
+                            repo.filter == ViewFilter.MEMORIES -> "entry/$NEW/${Category.MEMORY.id}/${repo.groupForNewMemory()}"
                             else -> "entry/$NEW"
                         },
                     )
@@ -176,11 +178,19 @@ private fun TraditionsScreen(repo: TraditionsRepo, onBack: () -> Unit) {
             if (tab != 2) {
                 Spacer(Modifier.height(6.dp))
                 ChoiceRow(ViewFilter.entries.toList(), repo.filter, { it.label }, { repo.changeFilter(it) })
+                if (repo.filter != ViewFilter.NO_MEMORIES) GroupFilterButton(repo) { groupDialog = true }
+            }
+            if (groupDialog) {
+                GroupFilterDialog(repo, onManage = {
+                    groupDialog = false
+                    nav.push("groups")
+                }, onDismiss = { groupDialog = false })
             }
             Spacer(Modifier.height(8.dp))
+            val view = repo.view()
             when (tab) {
-                0 -> CalendarList(planner, repo.filter, today, calendarState) { nav.push("occ/$it") }
-                1 -> UpcomingList(planner, repo.filter, today, upcomingState) { nav.push("occ/$it") }
+                0 -> CalendarList(planner, view, today, calendarState) { nav.push("occ/$it") }
+                1 -> UpcomingList(planner, view, today, upcomingState) { nav.push("occ/$it") }
                 else -> PeopleList(repo, today, peopleState) { nav.push("person/$it") }
             }
         }
@@ -195,10 +205,12 @@ private fun TraditionsScreen(repo: TraditionsRepo, onBack: () -> Unit) {
             if (occ == null) LaunchedEffect(route) { nav.pop() }
             else DetailScreen(occ, today, repo, nav)
         }
-        // entry/<entryId|new>/<category id for a new one>
+        // entry/<entryId|new>/<category id for a new one>/<group id for a new memory>
         "entry" -> EntryForm(
             existing = repo.entry(arg),
             initialCategory = Category.byId(parts.getOrElse(2) { "" }) ?: Category.BIRTHDAY,
+            initialGroup = parts.getOrElse(3) { "" },
+            repo = repo,
             importError = importError,
             onSave = { input ->
                 repo.upsertEntry(arg.takeIf { it != NEW }, input)
@@ -234,6 +246,7 @@ private fun TraditionsScreen(repo: TraditionsRepo, onBack: () -> Unit) {
                 ItemForm(person, itemId, kind, event, repo, today, nav)
             }
         }
+        "groups" -> GroupsScreen(repo, nav)
         "memoryPeople" -> {
             val entry = repo.entry(arg)
             if (entry == null) LaunchedEffect(route) { nav.pop() }
@@ -268,11 +281,11 @@ private fun calendarStart(today: LocalDate): LocalDate = today.withDayOfMonth(1)
 private fun calendarMonthIndex(today: LocalDate): Int = 1 + calendarStart(today).lengthOfMonth()
 
 @Composable
-private fun CalendarList(planner: Planner, filter: ViewFilter, today: LocalDate, state: LazyListState, onOpen: (String) -> Unit) {
+private fun CalendarList(planner: Planner, view: MemoryView, today: LocalDate, state: LazyListState, onOpen: (String) -> Unit) {
     val start = remember(today) { calendarStart(today) }
     val end = remember(today) { today.plusMonths(13).withDayOfMonth(1).minusDays(1) }
-    val rows = remember(planner, filter, start, end) {
-        val byDate = planner.occurrences(start, end).filter(filter::accepts).groupBy { it.date }
+    val rows = remember(planner, view, start, end) {
+        val byDate = planner.occurrences(start, end).filter(view::accepts).groupBy { it.date }
         val out = ArrayList<CalRow>()
         var d = start
         while (!d.isAfter(end)) {
@@ -346,11 +359,12 @@ private fun DayRow(date: LocalDate, items: List<Occurrence>, isToday: Boolean, o
 // ── Upcoming: only entries, from today ───────────────────────────────
 
 @Composable
-private fun UpcomingList(planner: Planner, filter: ViewFilter, today: LocalDate, state: LazyListState, onOpen: (String) -> Unit) {
-    val items = remember(planner, filter, today) { planner.occurrences(today, today.plusDays(365)).filter(filter::accepts) }
+private fun UpcomingList(planner: Planner, view: MemoryView, today: LocalDate, state: LazyListState, onOpen: (String) -> Unit) {
+    val items = remember(planner, view, today) { planner.occurrences(today, today.plusDays(365)).filter(view::accepts) }
     if (items.isEmpty()) {
         Text(
-            if (filter == ViewFilter.MEMORIES) "No memories yet. Tap + to add one — it shows up on its day every year."
+            if (view.filter == ViewFilter.MEMORIES && !view.groups.showsAll()) "No memories of these groups in the next 365 days."
+            else if (view.filter == ViewFilter.MEMORIES) "No memories yet. Tap + to add one — it shows up on its day every year."
             else "Nothing in the next 365 days.",
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -441,6 +455,7 @@ private fun DetailScreen(occ: Occurrence, today: LocalDate, repo: TraditionsRepo
             if (e != null) when (e.category) {
                 Category.MEMORY -> {
                     Section(if (e.endDate != null) "When" else "Date", memoryDate(e))
+                    Section("Group", repo.group(e.group)?.name ?: "—")
                     if (e.description.isNotBlank()) Section("Notes", e.description)
                     MemoryPeople(e, repo, nav)
                     ReminderEditor(e.id, e.reminders != null, e.effectiveReminders(), occ.date, today, repo) { e.memoryReminderText(it, occ.date.year) }
@@ -651,6 +666,8 @@ internal fun Section(title: String, body: String) {
 private fun EntryForm(
     existing: UserEntry?,
     initialCategory: Category,
+    initialGroup: String,
+    repo: TraditionsRepo,
     importError: String?,
     onSave: (EntryInput) -> Unit,
     onImport: () -> Unit,
@@ -662,6 +679,9 @@ private fun EntryForm(
     var endDate by rememberSaveable { mutableStateOf(existing?.endDate?.toString()) }
     var yearKnown by rememberSaveable { mutableStateOf(existing?.yearKnown ?: true) }
     var description by rememberSaveable { mutableStateOf(existing?.description ?: "") }
+    var group by rememberSaveable {
+        mutableStateOf(existing?.group?.takeIf { it.isNotEmpty() } ?: initialGroup.takeIf { repo.group(it) != null } ?: repo.defaultGroup)
+    }
     // null = no picker, "start" / "end"
     var picking by remember { mutableStateOf<String?>(null) }
     val memory = category == Category.MEMORY
@@ -733,6 +753,7 @@ private fun EntryForm(
                 Text(if (category == Category.TRADITION) "Also show in earlier years" else "Year unknown", fontSize = 15.sp)
             }
         }
+        if (memory) GroupPicker(repo, group) { group = it }
         if (memory || category == Category.TRADITION) {
             OutlinedTextField(
                 value = description,
@@ -745,7 +766,7 @@ private fun EntryForm(
         }
         Button(
             onClick = {
-                onSave(EntryInput(category, name, start!!, yearKnown, description, if (memory) end else null))
+                onSave(EntryInput(category, name, start!!, yearKnown, description, if (memory) end else null, if (memory) group else ""))
             },
             enabled = name.isNotBlank() && start != null,
             modifier = Modifier.fillMaxWidth().height(52.dp),

@@ -102,6 +102,33 @@ enum class ViewFilter(val id: String, val label: String) {
     }
 }
 
+/** A memory group (Family, Kindergarten, Work…). Every memory belongs to exactly one. */
+data class MemoryGroup(val id: String, val name: String)
+
+/** Id of the group created on the first start; all memories from before groups existed belong to it. */
+const val FIRST_GROUP_ID = "default"
+const val FIRST_GROUP_NAME = "General"
+
+/**
+ * Which memory groups the Calendar / Upcoming tabs show: all but the [hidden] ones. Memories of the
+ * [defaultGroup] are always shown; new groups start visible. Everything that isn't a memory passes.
+ */
+data class GroupFilter(val hidden: Set<String> = emptySet(), val defaultGroup: String = FIRST_GROUP_ID) {
+    fun showsAll(): Boolean = hidden.isEmpty()
+
+    fun shows(groupId: String): Boolean = groupId == defaultGroup || groupId !in hidden
+
+    fun accepts(o: Occurrence): Boolean {
+        val e = o.entry ?: return true
+        return e.category != Category.MEMORY || shows(e.group)
+    }
+}
+
+/** Kind filter plus group filter, as one predicate for the lists. */
+data class MemoryView(val filter: ViewFilter, val groups: GroupFilter = GroupFilter()) {
+    fun accepts(o: Occurrence): Boolean = filter.accepts(o) && groups.accepts(o)
+}
+
 /** A prep task; [daysBefore] is also when its reminder fires (0 = on the day). */
 data class Prep(val daysBefore: Int, val text: String)
 
@@ -147,6 +174,8 @@ data class UserEntry(
     val endDate: LocalDate? = null,
     /** Memory only: ids of the [Person]s it was shared with. */
     val people: List<String> = emptyList(),
+    /** Memory only: id of its [MemoryGroup]; "" for other categories. */
+    val group: String = "",
     val extraJson: String = "{}",
 )
 
@@ -158,6 +187,8 @@ data class EntryInput(
     val yearKnown: Boolean = true,
     val description: String = "",
     val endDate: LocalDate? = null,
+    /** Memory only: its group id ("" = the default group). */
+    val group: String = "",
 )
 
 /** Placeholder year for entries without one; a leap year, so 29 Feb survives. */

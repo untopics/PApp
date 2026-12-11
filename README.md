@@ -62,6 +62,13 @@ Apps can also hook `onHubStart(context)` (called once when the hub activity star
 - **Filter** (below the tabs on Calendar / Upcoming, remembered): All · No memories · 📸 Memories. Upcoming + Memories = what you did around this time in earlier years, for the next 365 days. With the Memories filter on, "+" opens the form on Memory. Reminders fire whatever the filter.
 - Stored as entries with `category` `tradition` / `memory`; new fields `description`, `endDate`, `people`, top-level `filter`. Overrides of own traditions use the same `<id>@<year>` keys.
 
+### Traditions · Memory groups
+- Every memory belongs to one **group** (Family, Kindergarten, Work, Holidays…), chosen in the memory form; "New group" there creates one on the spot. The **default group** is preselected for new memories.
+- **Group filter:** with All or 📸 Memories, a "📂 All groups ▾" button under the filter opens a dialog with one checkbox per group (plus "All groups"). Pick one or several and tap Show; the choice is remembered. Memories of the default group are **always shown** (its box is ticked and locked); new groups start visible. Non-memory entries are never affected. If exactly one other group is shown, "+" on the Memories filter puts the new memory there.
+- **Manage groups…** (in the dialog): add, rename (tap the name), "Make default", delete (tap twice). Deleting a group moves its memories to the default group; the default group itself can't be deleted.
+- **Migration:** on the first start a group "General" (id `default`) is created as the default, and all existing memories belong to it. Rename it to whatever fits.
+- Stored as top-level `memoryGroups` `[{id, name}]`, `defaultMemoryGroup`, `hiddenMemoryGroups` (the filter, as the groups *not* shown) and `group` on each memory entry. A memory with a missing or unknown group loads into the default group.
+
 ### Todo
 - Lists with text entries. Switch lists with the **dial at the bottom** (half circle; the hub's ring sits mid-screen): hold and slide, or tap then tap a list. The ringed item is the current list; "+" on the dial adds a list. The dial shows each list's first character (emoji work). ✎ renames / deletes the current list (tap twice; the last list can't be deleted).
 - **+** (bottom right) opens the add form with the title focused and the keyboard up. Keyboard ✓ or Save saves; "Save + next" keeps the form open for the next entry.
