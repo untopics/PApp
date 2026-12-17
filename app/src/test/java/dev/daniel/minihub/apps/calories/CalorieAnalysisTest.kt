@@ -120,4 +120,62 @@ class CalorieAnalysisTest {
         assertEquals(1f, r.coverage, 0.001f)
         assertEquals(2000, r.kcalAvg)
     }
+
+    @Test
+    fun singleOutlierDoesNotTiltTrend() {
+        // Flat at 80 kg with one high first weigh-in: least squares would show a clear loss.
+        val f = to.minusDays(27)
+        val w = (2L until 28L step 2).associate { f.plusDays(it) to 80f } + (f to 83.5f)
+        val r = CalorieAnalysis.analyze(kcal, w, f, to)
+        assertEquals(0f, r.trend!!.kgPerWeek, 0.001f)
+        assertEquals(80f, r.trend!!.toKg, 0.001f)
+        assertEquals(2000, r.maintenance)
+        val (ols, _) = CalorieAnalysis.regression(w.map { (it.key.toEpochDay() - f.toEpochDay()).toFloat() to it.value })
+        assertTrue(ols * 7 < -0.1f)
+    }
+
+    @Test
+    fun weightAvg7UsesLastSevenDays() {
+        val w = mapOf(to to 80f, to.minusDays(6) to 82f, to.minusDays(7) to 90f)
+        val r = CalorieAnalysis.analyze(kcal, w, from, to)
+        assertEquals(81f, r.weightAvg7!!, 0.001f)
+        assertNull(CalorieAnalysis.analyze(kcal, mapOf(to.minusDays(10) to 80f), from, to).weightAvg7)
+    }
+
+    @Test
+    fun recentWindowIsThreeWeeks() {
+        // Old weeks: losing on 2000 kcal; last 3 weeks: flat on 2600 → recent maintenance 2600.
+        val today = to
+        val start = today.minusDays(55)
+        val k = (0L until 56L).associate { start.plusDays(it) to if (it < 35) 2000 else 2600 }
+        val w = (0L until 56L step 2).associate {
+            start.plusDays(it) to (if (it < 35) 90f - 0.5f / 7f * it else 90f - 0.5f / 7f * 35)
+        }
+        val r = CalorieAnalysis.recent(k, w, today)
+        assertEquals(21, r.days)
+        assertEquals(2600, r.kcalAvg)
+        assertEquals(2600, r.maintenance)
+    }
+
+    @Test
+    fun weekBudget() {
+        val mon = LocalDate.of(2026, 12, 14)
+        val wed = mon.plusDays(2)
+        val k = mapOf(mon to 2925, mon.plusDays(1) to 2450, wed to 1900, mon.minusDays(1) to 5000)
+        val b = CalorieAnalysis.weekBudget(k, 2200, mon, wed)
+        assertEquals(15400, b.budget)
+        assertEquals(7275, b.used)
+        assertEquals(8125, b.left)
+        assertEquals(5, b.daysLeft) // Wed (today) .. Sun
+        assertEquals(1625, b.perDayLeft)
+        assertEquals(0, b.unloggedDays)
+
+        val gap = CalorieAnalysis.weekBudget(k - mon.plusDays(1), 2200, mon, wed)
+        assertEquals(1, gap.unloggedDays)
+
+        val past = CalorieAnalysis.weekBudget(mapOf(mon to 16000), 2200, mon, mon.plusDays(10))
+        assertEquals(0, past.daysLeft)
+        assertEquals(-600, past.left)
+        assertNull(past.perDayLeft)
+    }
 }

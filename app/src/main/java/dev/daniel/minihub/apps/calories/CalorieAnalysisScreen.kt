@@ -58,9 +58,11 @@ fun CalorieAnalysisScreen(repo: CalorieRepo, onBack: () -> Unit) {
     }
     // Today's kcal are still being logged → kcal stats run through yesterday; weight includes today.
     val r = CalorieAnalysis.analyze(kcal, weights, from, today, repo.limit, repo.weightGoal, kcalThrough = today.minusDays(1))
+    // Rolling 3-week estimate, independent of the chosen window (shows recent stalls/changes).
+    val recent = CalorieAnalysis.recent(kcal, weights, today)
 
     fun share() {
-        val text = CalorieAnalysis.exportText(kcal, weights, repo.limit, repo.weightGoal, r)
+        val text = CalorieAnalysis.exportText(kcal, weights, repo.limit, repo.weightGoal, r, recent)
         val send = Intent(Intent.ACTION_SEND)
             .setType("text/plain")
             .putExtra(Intent.EXTRA_SUBJECT, "Calories & weight export $today")
@@ -92,6 +94,12 @@ fun CalorieAnalysisScreen(repo: CalorieRepo, onBack: () -> Unit) {
                 r.maintenance?.let { "≈ $it kcal" } ?: "–",
                 r.maintenance?.let { "Ø intake ${r.kcalAvg} − weight trend × 7700 kcal/kg" } ?: r.maintenanceMissing,
             )
+            Stat(
+                "Maintenance, last ${CalorieAnalysis.RECENT_DAYS} d",
+                recent.maintenance?.let { "≈ $it kcal" } ?: "–",
+                recent.maintenance?.let { "Ø intake ${recent.kcalAvg} · trend ${recent.trend?.let { t -> CalorieAnalysis.signed(t.kgPerWeek) } ?: "–"} kg/week" }
+                    ?: recent.maintenanceMissing,
+            )
             r.maintenance?.let { m ->
                 val bal = (r.kcalAvg ?: m) - m
                 Stat("Daily balance", "${if (bal > 0) "+" else if (bal < 0) "−" else "±"}${kotlin.math.abs(bal)} kcal", null)
@@ -99,9 +107,14 @@ fun CalorieAnalysisScreen(repo: CalorieRepo, onBack: () -> Unit) {
 
             Section("Weight")
             Stat(
+                "Current (Ø 7 d)",
+                r.weightAvg7?.let { "${CalorieAnalysis.fmt1(it)} kg" } ?: "–",
+                if (r.weightAvg7 != null) "mean of the weigh-ins in the last 7 days" else "no weigh-in in the last 7 days",
+            )
+            Stat(
                 "Trend",
                 r.trend?.let { "${CalorieAnalysis.signed(it.kgPerWeek)} kg/week" } ?: "–",
-                r.trend?.let { "${CalorieAnalysis.fmt1(it.fromKg)} → ${CalorieAnalysis.fmt1(it.toKg)} kg (trend line)" }
+                r.trend?.let { "${CalorieAnalysis.fmt1(it.fromKg)} → ${CalorieAnalysis.fmt1(it.toKg)} kg · robust line, single outliers don't tilt it" }
                     ?: "needs ≥ ${CalorieAnalysis.TREND_MIN_WEIGHINS} weigh-ins over ≥ ${CalorieAnalysis.TREND_MIN_SPAN_DAYS} days",
             )
             Stat(

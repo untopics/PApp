@@ -272,6 +272,21 @@ private fun CalorieScreen(repo: CalorieRepo, onBack: () -> Unit, onAnalysis: () 
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 8.dp),
         )
+        if (range == Range.WEEK && limit != null && !start.isAfter(today)) {
+            val b = CalorieAnalysis.weekBudget(repo.allKcal(), limit, start, today)
+            val running = !end.isBefore(today)
+            val text = buildString {
+                append("Week ${b.used} / ${b.budget} kcal · ")
+                append(if (b.left >= 0) "${b.left} left" else "${-b.left} over")
+                if (running) b.perDayLeft?.let { append(" · $it/day for ${b.daysLeft} day${if (b.daysLeft == 1) "" else "s"}") }
+                if (b.unloggedDays > 0) append(" · ${b.unloggedDays} unlogged")
+            }
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (b.left < 0) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
 
         // --- Controls (bottom) ---
         Spacer(Modifier.height(16.dp))
